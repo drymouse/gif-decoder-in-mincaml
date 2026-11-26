@@ -1,0 +1,6 @@
+_build
+_opam
+*.gif
+!luige-R5.gif
+*.ppm
+in.bin

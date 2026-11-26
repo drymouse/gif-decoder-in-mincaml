@@ -1,0 +1,5 @@
+(executable
+ (name main)
+ (modes exe byte)
+ (flags (:standard -warn-error -A))
+ (ocamlc_flags (:standard -g)))
