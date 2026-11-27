@@ -19,6 +19,20 @@ let rec imul x y =
   imul_sub x y 0
 in
 
+let rec logand x y =
+  let rec and_sub x y acc reg =
+    if x = 0 then acc else
+    if y = 0 then acc else
+    if x / 2 * 2 <> x then if y / 2 * 2 <> y then
+      and_sub (x / 2) (y / 2) (acc + reg) (reg * 2)
+    else
+      and_sub (x / 2) (y / 2) acc (reg * 2)
+    else
+      and_sub (x / 2) (y / 2) acc (reg * 2)
+  in
+  and_sub x y 0 1
+in
+
 let rec read_bytes len =
   if len = 0 then 0 else
     let b = read_byte_unsigned() in
@@ -51,7 +65,7 @@ let rec read_bits st len =
       (false, 0, st)
     else
       (*まだ読める*)
-      let byte = read_byte () in
+      let byte = read_byte_unsigned() in
       if len > 8 then
         let (op, bits, st) = read_bits (st_size - 1, 0, 0) (len - 8) in
         if op then (true, bits * 256 + byte, st) else (
@@ -83,6 +97,7 @@ let data_top = Array.make 1 0 in
 let last_code = Array.make 1 0 in
 let max_table_size = 4096 in
 let dummy = Array.make 1 0 in
+let table = Array.make max_table_size dummy in
 
 (*
 input: dst, src, len, start index of dst
@@ -97,9 +112,9 @@ let rec memcpy dst dst_idx src src_idx len =
   memcpy_sub 0
 in
 
-let rec is_full _ = if data_top.(0) = max_table_size then true else false in
+let rec is_full _ = if data_top.(0) = 4096 then true else false in
 
-let rec init_table table size min_code_size dummy =
+let rec init_table min_code_size dummy =
   let border = shift_left 1 (min_code_size - 1) in
 
   let rec fill_idx idx =
@@ -111,7 +126,7 @@ let rec init_table table size min_code_size dummy =
     )
   in
 
-  let rec fill_nodata idx = if idx = size then () else (table.(idx) <- dummy; fill_nodata (idx + 1)) in
+  let rec fill_nodata idx = if idx = 4096 then () else (table.(idx) <- dummy; fill_nodata (idx + 1)) in
   
   fill_idx 0;
   table.(border) <- Array.make 1 (-1);     (*CLR*)
@@ -120,7 +135,21 @@ let rec init_table table size min_code_size dummy =
   data_top.(0) <- border + 2
 in
 
-let rec expand_loop st table min_code_size idx outbuf =
+let rec dump_data idx data =
+  print_int idx;
+  print_byte 32;
+  let len = data.(0) in
+  let rec loop i =
+    if i < len then (
+      print_int data.(i + 1);
+      print_byte 32;
+      loop (i + 1)
+    ) else () in
+  loop 0;
+  print_byte 10
+in
+
+let rec expand_loop st min_code_size idx outbuf =
   let (op, code, st) = read_bits st code_size.(0) in
   (* Printf.fprintf stderr "(%d, %d)" code idx; *)
 
@@ -131,9 +160,9 @@ let rec expand_loop st table min_code_size idx outbuf =
     (true, idx, st)
   ) else if data.(0) = -1 then (
     (*CLR*)
-    init_table table max_table_size min_code_size dummy;
+    init_table min_code_size dummy;
     code_size.(0) <- min_code_size;
-    expand_loop st table min_code_size idx outbuf
+    expand_loop st min_code_size idx outbuf
   ) else (
     if last_code.(0) = -1 then () else (
       if is_full() then () else (
@@ -147,6 +176,7 @@ let rec expand_loop st table min_code_size idx outbuf =
         else
           last_data.(1)
         ;
+        (* dump_data (data_top.(0)) new_data; *)
         table.(data_top.(0)) <- new_data;
         data_top.(0) <- data_top.(0) + 1;
         if data_top.(0) = shift_left 1 code_size.(0) then
@@ -166,22 +196,22 @@ let rec expand_loop st table min_code_size idx outbuf =
       memcpy outbuf idx data 1 len;
       
     last_code.(0) <- code;
-    expand_loop st table min_code_size (idx + len) outbuf
+    expand_loop st min_code_size (idx + len) outbuf
   )
 in
+
 
 let rec lzw_expand buf =
   let min_code_size = read_byte_unsigned() + 1 in
   code_size.(0) <- min_code_size;
   last_code.(0) <- -1;
   let st = make_stream 0 in
-  let table = Array.make max_table_size dummy in
-  init_table table max_table_size min_code_size dummy;
+  init_table min_code_size dummy;
 
   let rec loop idx st =
     let data_size = read_byte_unsigned() in
     let st = expand_stream st data_size in
-    let (result, idx, st) = expand_loop st table min_code_size idx buf in
+    let (result, idx, st) = expand_loop st min_code_size idx buf in
     if result then
       ()
     else 
@@ -279,10 +309,13 @@ let rec decode _ =
   let _ = read_byte_unsigned() in (*\/*)
   let width = read_bytes 2 in
   let height = read_bytes 2 in
-  let _ = read_byte_unsigned() in (*flag*)
+  let flag = read_byte_unsigned() in (*flag*)
   let bgidx = read_byte_unsigned() in
   let _ = read_byte_unsigned() in (*aspect ratio*)
-  let global_color_table = load_color_table 4  in
+
+  let szgct = logand flag 7 in
+  let szgct = shift_left 1 (szgct + 1) in
+  let global_color_table = load_color_table szgct  in
   let image = create_image width height global_color_table.(bgidx) in
   decode_block image global_color_table;
   (width, height, image)
