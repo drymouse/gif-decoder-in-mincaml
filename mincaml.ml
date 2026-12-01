@@ -7,7 +7,6 @@ let rec shift_left x n = if n = 0 then x else shift_left (x * 2) (n - 1) in
 let rec shift_right_unchecked x n = if n = 0 then x else shift_right_unchecked (x / 2) (n - 1) in
 
 let rec imul x y =
-  if y < 0 then imul (-x) (-y) else
   let rec imul_sub x y acc =
     if y = 0 then
       acc
@@ -16,7 +15,7 @@ let rec imul x y =
     else
       imul_sub (x * 2) (y / 2) (acc + x)
   in
-  imul_sub x y 0
+  if y < 0 then imul_sub (-x) (-y) 0 else imul_sub x y 0
 in
 
 let rec logand x y =
@@ -86,7 +85,7 @@ let rec read_bits st len =
           (false, 0, st)
       )
     else
-      let (rest, result) = split_bits_at buf len in
+      let (result, rest) = split_bits_at buf len in
       (true, result, (st_size, buf_size - len, rest))
 in
 
@@ -115,7 +114,7 @@ in
 let rec is_full _ = if data_top.(0) = 4096 then true else false in
 
 let rec init_table min_code_size dummy =
-  let border = shift_left 1 (min_code_size - 1) in
+  let border = shift_left 1 min_code_size in
 
   let rec fill_idx idx =
     if idx = border then () else (
@@ -161,7 +160,8 @@ let rec expand_loop st min_code_size idx outbuf =
   ) else if data.(0) = -1 then (
     (*CLR*)
     init_table min_code_size dummy;
-    code_size.(0) <- min_code_size;
+    code_size.(0) <- min_code_size + 1;
+    last_code.(0) <- -1;
     expand_loop st min_code_size idx outbuf
   ) else (
     if last_code.(0) = -1 then () else (
@@ -190,20 +190,23 @@ let rec expand_loop st min_code_size idx outbuf =
     (*この時点でdataには実際のピクセルデータが入っているはず*)
     let data = table.(code) in
     let len = data.(0) in
-    if len <= 0 then
-      ()
-    else
+    if len <= 0 then (
+      print_byte 64;
+      print_byte 10;
+      (true, idx, st)
+    )
+    else (
       memcpy outbuf idx data 1 len;
-      
-    last_code.(0) <- code;
-    expand_loop st min_code_size (idx + len) outbuf
+      last_code.(0) <- code;
+      expand_loop st min_code_size (idx + len) outbuf
+    )
   )
 in
 
 
 let rec lzw_expand buf =
-  let min_code_size = read_byte_unsigned() + 1 in
-  code_size.(0) <- min_code_size;
+  let min_code_size = read_byte_unsigned() in
+  code_size.(0) <- min_code_size + 1;
   last_code.(0) <- -1;
   let st = make_stream 0 in
   init_table min_code_size dummy;
@@ -272,6 +275,8 @@ let rec decode_image_block image gct =
   let width = read_bytes 2 in
   let height = read_bytes 2 in
   let flag = read_byte_unsigned() in
+  let is_interlace = logand flag 64 in
+  (* let is_interlace = 0 in *)
   (* let color_table = if flag = 0 then
     gct
   else
@@ -280,18 +285,32 @@ let rec decode_image_block image gct =
   let buf = Array.make (imul width height) 0 in
 
   lzw_expand buf;
-  (* output_array stderr buf (imul width height); *)
   
+  let rec interlace_succ j =
+    if j = j / 8 * 8 then
+      if j + 8 < height then j + 8 else 4
+    else if j = j / 4 * 4 then
+      if j + 8 < height then j + 8 else 2
+    else if j = j / 2 * 2 then
+      if j + 4 < height then j + 4 else 1
+    else
+      if j + 2 < height then j + 2 else -1
+  in
+
   (*imageに反映させる*)
   let rec reflect idx i j =
     if idx = imul width height then
       ()
     else (
       image.(y+j).(x+i) <- color_table.(buf.(idx));
-      let (i, j) = if i + 1 = width then (0, j + 1) else (i + 1, j) in
-      reflect (idx + 1) i j
+      let (i, j) = if i + 1 < width then (i + 1, j) else
+        if is_interlace <> 0 then (0, interlace_succ j) else (0, j + 1) in
+      (
+        reflect (idx + 1) i j
+      )
     )
   in
+
   reflect 0 0 0
 in
 
@@ -384,6 +403,7 @@ let rec output_body image width height version =
 in
 
 let (width, height, buf) = decode() in
-output_ppm_header width height 3;
-output_body buf width height 3
+let version = 6 in
+output_ppm_header width height version;
+output_body buf width height version
 (* ;print_image buf width height *)

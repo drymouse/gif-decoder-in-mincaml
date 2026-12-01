@@ -102,7 +102,7 @@ let rec read_bits st len =
           (false, 0, st)
       )
     else
-      let (rest, result) = split_bits_at buf len in
+      let (result, rest) = split_bits_at buf len in
       (true, result, (st_size, buf_size - len, rest))
 in
 
@@ -166,7 +166,7 @@ in
 let rec is_full() = data_top.(0) = max_table_size in
 
 let rec init_table table size min_code_size dummy =
-  let border = shift_left 1 (min_code_size - 1) in
+  let border = shift_left 1 min_code_size in
 
   let rec fill_idx idx =
     if idx = border then () else (
@@ -198,7 +198,8 @@ let rec expand_loop st table min_code_size idx outbuf =
   ) else if data.(0) = -1 then (
     (*CLR*)
     init_table table max_table_size min_code_size dummy;
-    code_size.(0) <- min_code_size;
+    code_size.(0) <- min_code_size + 1;
+    last_code.(0) <- -1;
     expand_loop st table min_code_size idx outbuf
   ) else (
     if last_code.(0) = -1 then () else (
@@ -236,8 +237,8 @@ let rec expand_loop st table min_code_size idx outbuf =
 in
 
 let rec lzw_expand buf =
-  let min_code_size = read_byte() + 1 in
-  code_size.(0) <- min_code_size;
+  let min_code_size = read_byte() in
+  code_size.(0) <- min_code_size + 1;
   last_code.(0) <- -1;
   let st = make_stream 0 in
   let table = Array.make max_table_size dummy in
@@ -340,28 +341,15 @@ let rec decode_image_block image gct =
 
   lzw_expand buf;
 
-  let rec interlace_succ i j =
-    if i + 1 < width then (i + 1, j)
-    else if j = j / 8 * 8 then
-      if j + 8 < height then
-        (0, j + 8)
-      else
-        (0, 4)
+  let rec interlace_succ j =
+    if j = j / 8 * 8 then
+      if j + 8 < height then j + 8 else 4
     else if j = j / 4 * 4 then
-      if j + 8 < height then
-        (0, j + 8)
-      else
-        (0, 2)
+      if j + 8 < height then j + 8 else 2
     else if j = j / 2 * 2 then
-      if j + 4 < height then
-        (0, j + 4)
-      else
-        (0, 1)
+      if j + 4 < height then j + 4 else 1
     else
-      if j + 2 < height then
-        (0, j + 2)
-      else
-        (-1, -1)
+      if j + 2 < height then j + 2 else -1
   in
 
   (*imageに反映させる*)
@@ -370,9 +358,9 @@ let rec decode_image_block image gct =
       ()
     else (
       image.(y+j).(x+i) <- color_table.(buf.(idx));
-      let (i, j) = if is_interlace then interlace_succ i j else if i + 1 < width then (i + 1, 0) else (0, j + 1) in
-      Printf.fprintf stderr "%d %d\n" i j;
-      reflect (idx + 1) i j
+      let (i, j) = if i + 1 < width then (i + 1, j) else
+        if is_interlace then (0, interlace_succ j) else (0, j + 1) in
+        reflect (idx + 1) i j
     )
   in
 
