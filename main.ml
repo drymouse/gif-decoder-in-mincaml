@@ -3,10 +3,9 @@ let in_ch =
   else stdin
 in
 
-let read_byte () = input_byte in_ch in
-let print_byte b = output_byte stdout b in
+let read_byte _ = input_byte in_ch in
 
-(* let rec read_byte () = input_byte stdin in *)
+let print_byte b = output_byte stdout b in
 
 let rec read_byte_unsigned _ =
   let b = read_byte() in
@@ -16,16 +15,7 @@ in
 let rec shift_left x n = if n = 0 then x else shift_left (x * 2) (n - 1) in
 let rec shift_right_unchecked x n = if n = 0 then x else shift_right_unchecked (x / 2) (n - 1) in
 
-let rec shift_right x n =
-  if n = 0 then x else
-    if x < 0 then
-      shift_right_unchecked (x / 2 - 2147483648) (n - 1)
-    else
-      shift_right_unchecked (x / 2) (n - 1)
-in
-
 let rec imul x y =
-  if y < 0 then imul (-x) (-y) else
   let rec imul_sub x y acc =
     if y = 0 then
       acc
@@ -34,44 +24,46 @@ let rec imul x y =
     else
       imul_sub (x * 2) (y / 2) (acc + x)
   in
-  imul_sub x y 0
+  if y < 0 then imul_sub (-x) (-y) 0 else imul_sub x y 0
 in
 
 let rec logand x y =
-  let rec sub x y acc delta =
-    if x = 0 then acc else if y = 0 then acc else
-    (* x != 0 and y != 0 *)
-    if x <> x / 2 * 2 then if y <> y / 2 * 2 then
-      sub (x / 2) (y / 2) (acc + delta) (delta * 2)
-      else sub (x / 2) (y / 2) acc (delta * 2)
-      else sub (x / 2) (y / 2) acc (delta * 2)
+  let rec and_sub x y acc reg =
+    if x = 0 then acc else
+    if y = 0 then acc else
+    if x / 2 * 2 <> x then if y / 2 * 2 <> y then
+      and_sub (x / 2) (y / 2) (acc + reg) (reg * 2)
+    else
+      and_sub (x / 2) (y / 2) acc (reg * 2)
+    else
+      and_sub (x / 2) (y / 2) acc (reg * 2)
   in
-  sub x y 0 1
+  and_sub x y 0 1
 in
 
 let rec read_bytes len =
   if len = 0 then 0 else
-    let b = read_byte() in
+    let b = read_byte_unsigned() in
     let trail = read_bytes (len - 1) in
     b + trail * 256
 in
-
+    
 let rec split_bits_at bits pos =
   let rest = shift_right_unchecked bits pos in
   let result = bits - shift_left rest pos in
   (result, rest)
 in
 
-let rec make_stream len = (len, 0, 0) in (* (rest streamer size, rest size of bits buf, bits buf) *)
+let rec make_stream len = (len, 0, 0) in (* (rest stream size, rest size of bits buf, bits buf) *)
 
 let rec expand_stream st len =
   let (stsize, bufsize, buf) = st in
   (stsize + len, bufsize, buf)
 in
-
+        
 (*
-input: streamer, bit len
-output: (result_option, result_bits, streamer)
+input: stream, bit len
+output: (result_option, result_bits, stream)
 *)
 let rec read_bits st len =
   let (st_size, buf_size, buf) = st in
@@ -81,7 +73,7 @@ let rec read_bits st len =
       (false, 0, st)
     else
       (*まだ読める*)
-      let byte = read_byte () in
+      let byte = read_byte_unsigned() in
       if len > 8 then
         let (op, bits, st) = read_bits (st_size - 1, 0, 0) (len - 8) in
         if op then (true, bits * 256 + byte, st) else (
@@ -106,40 +98,10 @@ let rec read_bits st len =
       (true, result, (st_size, buf_size - len, rest))
 in
 
-let rec map f arr len init =
-  let res = Array.make len init in
-  let rec map_loop idx =
-    if idx = len then () else (res.(idx) <- f arr.(idx); map_loop (idx + 1)) in
-  map_loop 0;
-  res
-in
-
-let rec mapi f arr len init =
-  let res = Array.make len init in
-  let rec map_loop idx =
-    if idx = len then () else (res.(idx) <- f idx arr.(idx); map_loop (idx + 1)) in
-  map_loop 0;
-  res
-in
-
-let rec iter f arr len =
-  let rec iter_loop idx =
-    if idx = len then () else (f arr.(idx); iter_loop (idx + 1)) in
-  iter_loop 0;
-in
-
-let rec iteri f arr len =
-  let rec iter_loop idx =
-    if idx = len then () else (f idx arr.(idx); iter_loop (idx + 1)) in
-  iter_loop 0;
-in
-
-let rec make_by f len init =
-  let res = Array.make len init in
-  let rec make_loop idx =
-    if idx = len then () else (res.(idx) <- f (); make_loop (idx + 1)) in
-  make_loop 0;
-  res
+let rec loop_times f n =
+  let rec loop_inner i =
+    if i = n then () else (f i; loop_inner (i + 1))
+  in loop_inner 0
 in
 
 (*=== LZW expand ===*)
@@ -149,46 +111,49 @@ let data_top = Array.make 1 0 in
 let last_code = Array.make 1 0 in
 let max_table_size = 4096 in
 let dummy = Array.make 1 0 in
+let table = Array.make max_table_size dummy in
 
-(*
-input: dst, src, len, start index of dst
-*)
 let rec memcpy dst dst_idx src src_idx len =
   let rec memcpy_sub idx =
-    if idx = len then () else (
-      dst.(dst_idx + idx) <- src.(src_idx + idx);
-      memcpy_sub (idx + 1)
-    )
+    dst.(dst_idx + idx) <- src.(src_idx + idx)
   in
-  memcpy_sub 0
+  loop_times memcpy_sub len
 in
 
-let rec is_full() = data_top.(0) = max_table_size in
+let rec is_full _ = if data_top.(0) = 4096 then true else false in
 
-let rec init_table table size min_code_size dummy =
+let rec init_table min_code_size dummy =
   let border = shift_left 1 min_code_size in
 
   let rec fill_idx idx =
-    if idx = border then () else (
-      let data = Array.make 2 1 in
-      data.(1) <- idx;
-      table.(idx) <- data;
-      fill_idx (idx + 1)
-    )
+    let data = Array.make 2 1 in
+    data.(1) <- idx;
+    table.(idx) <- data
   in
 
-  let rec fill_nodata idx = if idx = size then () else (table.(idx) <- dummy; fill_nodata (idx + 1)) in
-
-  fill_idx 0;
+  let rec fill_nodata idx = table.(idx + border + 2) <- dummy in
+  
+  loop_times fill_idx border;
   table.(border) <- Array.make 1 (-1);     (*CLR*)
   table.(border + 1) <- Array.make 1 (-2); (*END*)
-  fill_nodata (border + 2);
+  loop_times fill_nodata (4096 - 2 - border);
   data_top.(0) <- border + 2
 in
 
-let rec expand_loop st table min_code_size idx outbuf =
+(* let rec dump_data idx data = *)
+  (* print_int idx; *)
+  (* print_byte 32; *)
+  (* let len = data.(0) in *)
+  (* let rec dump_inner i = *)
+    (* print_int data.(i + 1); *)
+    (* print_byte 32 *)
+  (* in *)
+  (* loop_times dump_inner len; *)
+  (* print_byte 10 *)
+(* in *)
+
+let rec expand_loop st min_code_size idx outbuf =
   let (op, code, st) = read_bits st code_size.(0) in
-  (* Printf.fprintf stderr "(%d, %d)" code idx; *)
 
   if not op then (false, idx, st) else
   let data = table.(code) in
@@ -197,60 +162,63 @@ let rec expand_loop st table min_code_size idx outbuf =
     (true, idx, st)
   ) else if data.(0) = -1 then (
     (*CLR*)
-    init_table table max_table_size min_code_size dummy;
+    init_table min_code_size dummy;
     code_size.(0) <- min_code_size + 1;
     last_code.(0) <- -1;
-    expand_loop st table min_code_size idx outbuf
+    expand_loop st min_code_size idx outbuf
   ) else (
     if last_code.(0) = -1 then () else (
-      if is_full() then () else
+      if is_full() then () else (
       (*add new data to table*)
-      let last_data = table.(last_code.(0)) in
-      let len = last_data.(0) in
-      let new_data = Array.make (len + 2) (len + 1) in
-      memcpy new_data 1 last_data 1 len;
-      new_data.(len + 1) <- if code < data_top.(0) then
-        data.(1)
-      else
-        last_data.(1)
-      ;
-      table.(data_top.(0)) <- new_data;
-      data_top.(0) <- data_top.(0) + 1;
-      if data_top.(0) = shift_left 1 code_size.(0) then
-        if code_size.(0) < 12 then
-          code_size.(0) <- code_size.(0) + 1
+        let last_data = table.(last_code.(0)) in
+        let len = last_data.(0) in
+        let new_data = Array.make (len + 2) (len + 1) in
+        memcpy new_data 1 last_data 1 len;
+        new_data.(len + 1) <- if code < data_top.(0) then
+          data.(1)
+        else
+          last_data.(1)
+        ;
+        (* dump_data (data_top.(0)) new_data; *)
+        table.(data_top.(0)) <- new_data;
+        data_top.(0) <- data_top.(0) + 1;
+        if data_top.(0) = shift_left 1 code_size.(0) then
+          if code_size.(0) < 12 then
+            code_size.(0) <- code_size.(0) + 1
+          else ()
         else ()
-      else ()
+      )
     );
 
     (*この時点でdataには実際のピクセルデータが入っているはず*)
     let data = table.(code) in
     let len = data.(0) in
-    if len <= 0 then
-      Printf.fprintf stderr "\nno data(%d) @ %d\n" len code
-    else
+    if len <= 0 then (
+      (true, idx, st)
+    )
+    else (
       memcpy outbuf idx data 1 len;
-
-    last_code.(0) <- code;
-    expand_loop st table min_code_size (idx + len) outbuf
+      last_code.(0) <- code;
+      expand_loop st min_code_size (idx + len) outbuf
+    )
   )
 in
 
+
 let rec lzw_expand buf =
-  let min_code_size = read_byte() in
+  let min_code_size = read_byte_unsigned() in
   code_size.(0) <- min_code_size + 1;
   last_code.(0) <- -1;
   let st = make_stream 0 in
-  let table = Array.make max_table_size dummy in
-  init_table table max_table_size min_code_size dummy;
+  init_table min_code_size dummy;
 
   let rec loop idx st =
-    let data_size = read_byte() in
+    let data_size = read_byte_unsigned() in
     let st = expand_stream st data_size in
-    let (result, idx, st) = expand_loop st table min_code_size idx buf in
+    let (result, idx, st) = expand_loop st min_code_size idx buf in
     if result then
       ()
-    else
+    else 
       loop idx st
   in
   loop 0 st
@@ -265,22 +233,16 @@ let rec create_image width height init =
   let rec create_line y =
     let line = Array.make width init in
     let rec create_pixel x =
-      if x = width then () else (
-        let pixel = Array.make 3 0 in
-        pixel.(0) <- init.(0);
-        pixel.(1) <- init.(1);
-        pixel.(2) <- init.(2);
-        line.(x) <- pixel;
-        create_pixel (x + 1)
-      )
+      let pixel = Array.make 3 0 in
+      pixel.(0) <- init.(0);
+      pixel.(1) <- init.(1);
+      pixel.(2) <- init.(2);
+      line.(x) <- pixel
     in
-    if y = height then () else (
-      create_pixel 0;
-      image.(y) <- line;
-      create_line (y + 1)
-    )
+    loop_times create_pixel width;
+    image.(y) <- line
   in
-  create_line 0;
+  loop_times create_line height;
   image
 in
 
@@ -288,43 +250,15 @@ let rec load_color_table size =
   let dummy = Array.make 3 0 in
   let table = Array.make size dummy in
 
-  let rec load_color idx =
-    if idx = size then () else (
-      let color = Array.make 3 0 in
-      color.(0) <- read_byte();
-      color.(1) <- read_byte();
-      color.(2) <- read_byte();
-      table.(idx) <- color;
-      load_color (idx + 1)
-    )
+  let rec load_color idx = 
+    let color = Array.make 3 0 in
+    color.(0) <- read_byte_unsigned();
+    color.(1) <- read_byte_unsigned();
+    color.(2) <- read_byte_unsigned();
+    table.(idx) <- color
   in
-  load_color 0;
+  loop_times load_color size;
   table
-in
-
-let output_array out_ch arr len =
-  let rec loop idx =
-    if idx = len then () else (
-      Printf.fprintf out_ch "%d " arr.(idx);
-    loop (idx + 1)
-  ) in
-  loop 0;
-in
-
-let print_image arr width height =
-  let rec loop1 y =
-    let rec loop2 x =
-      if x = width then () else (
-        let pixel = arr.(y).(x) in
-        let r = pixel.(0) in
-        let g = pixel.(1) in
-        let b = pixel.(2) in
-        Printf.printf "(%02x, %02x, %02x) " r g b;
-        loop2 (x + 1)
-      ) in
-    if y = height then () else (loop2 0; print_newline(); loop1 (y + 1))
-  in
-  loop1 0;
 in
 
 let rec decode_image_block image gct =
@@ -332,15 +266,17 @@ let rec decode_image_block image gct =
   let y = read_bytes 2 in
   let width = read_bytes 2 in
   let height = read_bytes 2 in
-  let flag = read_byte() in
-
-  let is_interlace = (logand flag 64) <> 0 in
-
+  let flag = read_byte_unsigned() in
+  let is_interlace = logand flag 64 in
+  (* let color_table = if flag = 0 then
+    gct
+  else
+    load_color_table (shift_left 2 flag) in *)
   let color_table = gct in
   let buf = Array.make (imul width height) 0 in
 
   lzw_expand buf;
-
+  
   let rec interlace_succ j =
     if j = j / 8 * 8 then
       if j + 8 < height then j + 8 else 4
@@ -359,8 +295,10 @@ let rec decode_image_block image gct =
     else (
       image.(y+j).(x+i) <- color_table.(buf.(idx));
       let (i, j) = if i + 1 < width then (i + 1, j) else
-        if is_interlace then (0, interlace_succ j) else (0, j + 1) in
+        if is_interlace <> 0 then (0, interlace_succ j) else (0, j + 1) in
+      (
         reflect (idx + 1) i j
+      )
     )
   in
 
@@ -368,27 +306,26 @@ let rec decode_image_block image gct =
 in
 
 let rec decode_block image gct =
-  let sentinel = read_byte() in
+  let sentinel = read_byte_unsigned() in
   if sentinel = 44 then decode_image_block image gct else ()
 in
 
-let rec decode () =
-  let _ = read_byte() in (*G*)
-  let _ = read_byte() in (*I*)
-  let _ = read_byte() in (*F*)
-  let _ = read_byte() in (*/\*)
-  let _ = read_byte() in (*version*)
-  let _ = read_byte() in (*\/*)
+let rec decode _ =
+  let _ = read_byte_unsigned() in (*G*)
+  let _ = read_byte_unsigned() in (*I*)
+  let _ = read_byte_unsigned() in (*F*)
+  let _ = read_byte_unsigned() in (*version*)
+  let _ = read_byte_unsigned() in (*version*)
+  let _ = read_byte_unsigned() in (*version*)
   let width = read_bytes 2 in
   let height = read_bytes 2 in
-  let flag = read_byte_unsigned() in (*flag*)
-  let bgidx = read_byte() in
-  let _ = read_byte() in (*aspect ratio*)
+  let flag = read_byte_unsigned() in
+  let bgidx = read_byte_unsigned() in
+  let _ = read_byte_unsigned() in (*aspect ratio*)
 
-  let szgc = logand flag 7 in
-  let szgc = shift_left 1 (szgc + 1) in
-  let global_color_table = load_color_table szgc in
-
+  let szgct = logand flag 7 in
+  let szgct = shift_left 1 (szgct + 1) in
+  let global_color_table = load_color_table szgct  in
   let image = create_image width height global_color_table.(bgidx) in
   decode_block image global_color_table;
   (width, height, image)
@@ -405,47 +342,35 @@ let rec output_ppm_header width height version =
   print_byte (48 + 2);
   print_byte (48 + 5);
   print_byte (48 + 5);
-  print_byte 10;
+  print_byte 10
 in
 
 let rec output_body_3 image width height =
   let rec output_line y =
     let rec output_pixel x =
-      if x = width then () else (
         print_int image.(y).(x).(0);
         print_byte 32;
         print_int image.(y).(x).(1);
         print_byte 32;
         print_int image.(y).(x).(2);
-        print_byte 32;
-        output_pixel (x + 1)
-      )
+        print_byte 32
     in
-    if y = height then () else (
-      output_pixel 0;
-      print_byte 10;
-      output_line (y + 1)
-    )
+      loop_times output_pixel width;
+      print_byte 10
   in
-  output_line 0
+  loop_times output_line height
 in
 
 let rec output_body_6 image width height =
   let rec output_line y =
     let rec output_pixel x =
-      if x = width then () else (
         print_byte image.(y).(x).(0);
         print_byte image.(y).(x).(1);
-        print_byte image.(y).(x).(2);
-        output_pixel (x + 1)
-      )
+        print_byte image.(y).(x).(2)
     in
-    if y = height then () else (
-      output_pixel 0;
-      output_line (y + 1)
-    )
+      loop_times output_pixel width
   in
-  output_line 0
+  loop_times output_line height
 in
 
 let rec output_body image width height version =
@@ -456,17 +381,7 @@ let rec output_body image width height version =
   else ()
 in
 
-let print_st (x, y, z) =
-  print_char '(';
-  print_int x;
-  print_string ", ";
-  print_int y;
-  print_string ", ";
-  print_int z;
-  print_string ")\n"
-in
-
 let (width, height, buf) = decode() in
-output_ppm_header width height 3;
-output_body buf width height 3
-(* ;print_image buf width height *)
+let version = 6 in
+output_ppm_header width height version;
+output_body buf width height version
